@@ -1101,12 +1101,14 @@ function loadArea(id) {
 }
 
 async function fetchArea(id) {
-  const name = areas.find((a) => a.id === id)?.name ?? id;
+  const area = areas.find((a) => a.id === id);
+  const name = area?.name ?? id;
   pendingLoads++;
   setStatus(`${name}エリアの路線を読み込み中…`);
   try {
+    // バスは東京・千葉だけなど、エリアにある種別のファイルだけを読む
     const results = await Promise.all(
-      CATEGORIES.map(async ({ key }) => {
+      CATEGORIES.filter(({ key }) => !area?.cats || area.cats.includes(key)).map(async ({ key }) => {
         const [lines, stops] = await Promise.all([getJSON(`${id}/${key}.geojson`), getJSON(`${id}/${key}-stops.geojson`)]);
         return [key, lines, stops];
       }),
@@ -1152,8 +1154,7 @@ function updateAreas() {
     return !(b.getEast() < w - m || b.getWest() > e + m || b.getNorth() < s - m || b.getSouth() > n + m);
   });
   for (const a of near) loadArea(a.id).catch(showLoadError);
-  const names = areas.map((a) => a.name).join('・');
-  setHint(near.length ? '' : `この付近の路線データはありません(対応エリア: ${names})`);
+  setHint(near.length ? '' : 'この付近の路線データはありません');
 }
 
 map.on('moveend', updateAreas);

@@ -1,9 +1,9 @@
-// OpenStreetMap (Overpass API) から東京近郊・北海道の路線データを取得し、
+// OpenStreetMap (Overpass API) から全国の電車・地下鉄と、東京近郊のバスの路線データを取得し、
 // 路線単位にまとめた GeoJSON を public/data/ に出力する。
 //
 //   npm run fetch-data            # キャッシュがあれば再利用
 //   npm run fetch-data -- --force # 再取得
-//   npm run fetch-data -- --areas=hokkaido  # 指定エリアだけ作り、今ある public/data に足す(ほかのエリアのファイルは触らない。公開中のデータを作り直さずに、エリアを足すとき)
+//   npm run fetch-data -- --areas=kansai,kyushu  # 指定エリアだけ作り、今ある public/data に足す(ほかのエリアのファイルは触らない。公開中のデータを作り直さずに、エリアを足すとき)
 //
 // データ © OpenStreetMap contributors (ODbL)
 
@@ -29,16 +29,31 @@ const ENDPOINTS = (process.env.OVERPASS_URL ? [process.env.OVERPASS_URL] : []).c
 // データはエリアごとのファイルに分けて出力し、画面では表示範囲に入ったエリアだけを読み込む。
 // 路線・駅は、先に並んだ(bbox に含まれる)エリアへ割り当てる。どれにも含まれなければ中心が最も近いエリア。
 // filter は種別ごとの追加条件(種別ごとに Overpass のクエリへ足す)。現在はどのエリアも絞り込まない。
-// ways はそのエリアで、路線リレーションではなく線路(way)の名前から路線を作る種別。北海道は路線リレーションが
-// 特急・快速の運行系統ばかりで、函館本線・千歳線などの「路線」が OSM に無いため。
-// skip はそのエリアで取得しない種別。データが大きすぎるバスは、北海道では取得しない
-// (画面側がエリア×全種別のファイルを読むので、取得しない種別も空のファイルは出力する)。
+// ways はそのエリアで、路線リレーションではなく線路(way)の名前から路線を作る種別。北海道をはじめ東京・千葉の外は、
+// 路線リレーションが特急・快速の運行系統ばかりで、JR の幹線などの「路線」が OSM に無いため(地下鉄は路線リレーションがある)。
+// skip はそのエリアで取得しない種別。データが大きすぎるバスは、東京・千葉以外では取得しない
+// (画面は index.json の areas[].cats にある種別のファイルだけを読む)。
+const REST = { filter: {}, ways: ['train'], skip: ['bus'] };
 const AREAS = [
   { id: 'tokyo', name: '東京', bbox: [35.45, 139.35, 35.85, 139.95], filter: {} },
   // 東端は成田空港(東経140.39°)まで含める
   { id: 'chiba', name: '千葉', bbox: [35.5, 139.9, 35.95, 140.5], filter: {} },
   // 北海道全域(渡島半島の南端から、根室・知床まで)
   { id: 'hokkaido', name: '北海道', bbox: [41.3, 139.3, 45.6, 145.9], filter: {}, ways: ['train'], skip: ['bus'] },
+  // 以下は全国のそのほかの地域(電車・地下鉄のみ)。範囲が重なるところは、先に並んだエリアへ割り当てる
+  { id: 'tohoku-n', name: '北東北', bbox: [38.6, 139.7, 41.6, 142.2], ...REST },
+  { id: 'tohoku-s', name: '南東北', bbox: [36.8, 138.8, 38.7, 141.7], ...REST },
+  { id: 'kanto-n', name: '北関東', bbox: [35.95, 138.3, 37.1, 141.0], ...REST },
+  { id: 'kanto-e', name: '茨城南東部', bbox: [35.5, 140.5, 35.95, 141.0], ...REST },
+  { id: 'kanto-w', name: '多摩西部・山梨東部', bbox: [35.45, 138.6, 35.95, 139.35], ...REST },
+  { id: 'kanto-s', name: '神奈川西部・伊豆', bbox: [34.5, 138.6, 35.45, 139.95], ...REST },
+  { id: 'boso-s', name: '南房総', bbox: [34.8, 139.95, 35.5, 140.5], ...REST },
+  { id: 'hokushinetsu', name: '北信越', bbox: [35.4, 135.4, 38.6, 139.2], ...REST },
+  { id: 'tokai', name: '東海', bbox: [34.3, 136.5, 36.0, 139.0], ...REST },
+  { id: 'kansai', name: '関西', bbox: [33.4, 134.2, 35.6, 136.5], ...REST },
+  { id: 'kyushu', name: '九州', bbox: [30.2, 128.9, 34.0, 132.1], ...REST },
+  { id: 'chugoku', name: '中国・四国', bbox: [32.7, 130.8, 35.7, 134.8], ...REST },
+  { id: 'okinawa', name: '沖縄', bbox: [24.0, 122.9, 27.2, 128.5], ...REST },
 ];
 const areasOf = (key) => AREAS.filter((a) => !a.skip?.includes(key) && (!ONLY.length || ONLY.includes(a.id)));
 const byWays = (key, area) => area.ways?.includes(key);
@@ -110,7 +125,7 @@ async function loadCategory(key, cat) {
     } else {
       console.log(`[${key}/${area.id}] fetching ${ways ? 'ways' : 'relations'} from Overpass...`);
       // service (側線・留置線など) の付いた線路は除く
-      const q = ways ? `way["railway"~"^(rail|light_rail|monorail)$"][!"service"]${area.filter[key] ?? ''}(${area.bbox.join(',')})` : areaQuery(key, cat, area);
+      const q = ways ? `way["railway"~"^(rail|light_rail|monorail|tram)$"]["name"][!"service"]${area.filter[key] ?? ''}(${area.bbox.join(',')})` : areaQuery(key, cat, area);
       data = await overpass(`${q};out geom;`);
       await mkdir(CACHE_DIR, { recursive: true });
       await writeFile(cacheFile, JSON.stringify(data));
@@ -166,12 +181,43 @@ const COMPANY_SHORT = {
   京浜急行電鉄: '京急',
   相模鉄道: '相鉄',
   東京地下鉄: '東京メトロ',
+  // 東京の外 (線路の名前から作る路線)
+  阪急電鉄: '阪急',
+  阪神電気鉄道: '阪神',
+  京阪電気鉄道: '京阪',
+  南海電気鉄道: '南海',
+  近畿日本鉄道: '近鉄',
+  名古屋鉄道: '名鉄',
+  西日本鉄道: '西鉄',
+  山陽電気鉄道: '山陽',
 };
 // 成田スカイアクセス線は OSM に「京成成田空港アクセス (京成上野 → 成田空港)」という列車サービスの
 // リレーションしかないため、サービス名の除外対象にせず、他の路線と共有しない区間だけを1路線にする。
 const SKY_ACCESS = /成田空港アクセス/;
 const SKY_ACCESS_NAME = '京成成田スカイアクセス線';
 const KEY_ALIAS = { JR常磐線快速: 'JR常磐快速線', JR中央線JC: 'JR中央線', 総武本線: 'JR総武本線' };
+// JR の幹線は「東海道線」「東海道本線」、事業者名なしの「山陽本線」など、OSM の名前が揺れているので正式な名前にそろえる。
+// (東京の既存の路線名「JR東海道本線」「JR中央線」に合わせる)
+const JR_LINES = [
+  'JR東海道本線', 'JR山陽本線', 'JR山陰本線', 'JR北陸本線', 'JR関西本線', 'JR紀勢本線', 'JR信越本線', 'JR羽越本線', 'JR奥羽本線',
+  'JR東北本線', 'JR鹿児島本線', 'JR日豊本線', 'JR長崎本線', 'JR筑豊本線', 'JR豊肥本線', 'JR久大本線', 'JR高山本線', 'JR中央線',
+  'JR函館本線', 'JR室蘭本線', 'JR根室本線', 'JR宗谷本線', 'JR石北本線', 'JR釧網本線', 'JR日高本線', 'JR総武本線', 'JR常磐線', 'JR片町線', 'JR桜島線',
+];
+const JR_VARIANT = new Map(
+  JR_LINES.flatMap((full) => {
+    const base = full.slice(2);
+    const alt = base.endsWith('本線') ? base.replace(/本線$/, '線') : base.replace(/線$/, '本線');
+    return [[base, full], [alt, full], [`JR${alt}`, full]];
+  }),
+);
+JR_VARIANT.set('JR学研都市線', 'JR片町線');
+JR_VARIANT.set('JRゆめ咲線', 'JR桜島線');
+JR_VARIANT.set('阪急宝塚本線', '阪急宝塚線');
+// 同じ路線の表記ゆれ (市営・市電、旧称など)
+for (const [from, to] of Object.entries({
+  熊本市営幹線: '熊本市電幹線', 熊本市営田崎線: '熊本市電田崎線', 鹿児島市営第一期線: '鹿児島市電第一期線', 鹿児島市営谷山線: '鹿児島市電谷山線',
+  錦川清流線: '錦川鉄道錦川清流線', 岳南鉄道: '岳南電車岳南線',
+})) JR_VARIANT.set(from, to);
 
 // "JR京浜東北線・根岸線 各駅停車 (南浦和 → 大船)" → "JR京浜東北線・根岸線"
 // "東京メトロ有楽町線 : 和光市→新木場"            → "東京メトロ有楽町線"
@@ -190,6 +236,7 @@ function lineName(raw) {
   }
   const name = out
     .join('')
+    .replace(/^Subway/, '')
     .replace(/(上り|下り|内回り|外回り)$/, '')
     .replace(/(各駅停車|各駅|通勤急行|急行|準急|特急)$/, '')
     .replace(/[A-Z]{1,3}$/, '')
@@ -208,27 +255,34 @@ function canonicalName(name, tags) {
   if (isJR(tags.operator || '') && !/^JR/.test(name)) name = `JR${name}`;
   // 札幌市営地下鉄は OSM の名前が「南北線」だけで、他の市の路線と区別できない
   if (/札幌市/.test(tags.operator || '') && !/^札幌/.test(name)) name = `札幌市営地下鉄${name}`;
-  return KEY_ALIAS[name] ?? name;
+  name = name.replace(/^Subway\s*/, '');
+  name = name.replace(/^Osaka\s?Met(?:ro|or)/, 'Osaka Metro');
+  return KEY_ALIAS[name] ?? JR_VARIANT.get(name) ?? name;
 }
 
+// 事業者がすべて JR のときだけ JR とする (名鉄との共用区間など、JR 以外の事業者が混じる線路は、JR を付けない)
 function isJR(operator) {
-  return /JR|東日本旅客鉄道|東海旅客鉄道|北海道旅客鉄道/.test(operator);
+  const ops = operator.split(';').filter(Boolean);
+  return ops.length > 0 && ops.every((o) => /JR|(東日本|東海|北海道|西日本|四国|九州)旅客鉄道/.test(o));
 }
 
 // ---- 幾何処理 -------------------------------------------------------------
 
+// いま処理している種別・指定で、路線を割り当てるエリア (main で種別ごとに切り替える)
+let active = AREAS;
+
 function inClip(lon, lat) {
-  return AREAS.some(({ bbox: [s, w, n, e] }) => {
+  return active.some(({ bbox: [s, w, n, e] }) => {
     return lat >= s - CLIP_MARGIN && lat <= n + CLIP_MARGIN && lon >= w - CLIP_MARGIN && lon <= e + CLIP_MARGIN;
   });
 }
 
 // 路線・駅を割り当てるエリア
 function areaOf(lon, lat) {
-  const inside = AREAS.find(({ bbox: [s, w, n, e] }) => lat >= s && lat <= n && lon >= w && lon <= e);
+  const inside = active.find(({ bbox: [s, w, n, e] }) => lat >= s && lat <= n && lon >= w && lon <= e);
   if (inside) return inside.id;
   const dist = ({ bbox: [s, w, n, e] }) => Math.hypot(lon - (w + e) / 2, lat - (s + n) / 2);
-  return AREAS.reduce((a, b) => (dist(b) < dist(a) ? b : a)).id;
+  return active.reduce((a, b) => (dist(b) < dist(a) ? b : a)).id;
 }
 
 const round = (v) => Math.round(v * 1e5) / 1e5;
@@ -377,12 +431,16 @@ const WAY_ALIAS = {
   北海道新幹線: 'JR北海道新幹線', 海峡線: 'JR北海道新幹線', JR海峡線: 'JR北海道新幹線',
 };
 // 路線ではないもの (保存鉄道・観光用・廃線)
-const WAY_EXCLUDE = /馬車|トロッコ|廃線|豆汽車|リリー|空知鉄道|標津線/;   // 標津線は廃線 (OSM に線路だけ残っている)
-// "JR函館線;桂川トンネル" "JR函館本線嵐山トンネル" "海峡線・北海道新幹線" → 路線名の部分 (最初の「…線」「…鉄道」まで)
+const WAY_EXCLUDE = /専用|構内|側線|基地線|小型|住宅|てんとう虫|茶臼山|入山モノレール|船岡城|奥祖谷|鉱山観光|三蟠軽便|片上鉄道|^モノレール$|^QT線|中組線|日向平線|桟橋線|東山本線|高千穂あまてらす|リニア|馬車|トロッコ|廃線|豆汽車|リリー|空知鉄道|標津線|貨物|森林鉄道|スチーム号|サイクルモノレール|ビューランド|面不動/;   // 標津線は廃線 (OSM に線路だけ残っている)
+// "JR函館線;桂川トンネル" "JR函館本線嵐山トンネル" "海峡線・北海道新幹線" "JR大和路線(関西本線)" → 路線名の部分
+// (最初の「…線」まで。「線」が無い名前 (ポートライナー・大阪モノレールなど) は、そのまま)
 function wayLineName(tags) {
-  const raw = (tags['name:ja'] || tags.name || '').normalize('NFKC');
+  const raw = (tags['name:ja'] || tags.name || '').normalize('NFKC').replace(/\s+/g, '');
   if (!raw || WAY_EXCLUDE.test(raw)) return null;
-  const part = raw.split(/[;；]/).map((t) => t.match(/^.*?(?:鉄道線|本線|新幹線|線|鉄道)/)?.[0]).find(Boolean);
+  const tokens = raw.split(/[;；]/).map((t) => t.replace(/[(（].*$/, '').trim());
+  const part =
+    tokens.map((t) => t.match(/^.*?(?:鉄道線|本線|新幹線|線)/)?.[0]).find(Boolean) ??
+    tokens.find((t) => /(ライナー|ライン|モノレール|ニュートラム|ゆりかもめ|市電|電鉄|鉄道)$/.test(t));
   return part ? (WAY_ALIAS[part] ?? part) : null;
 }
 
@@ -421,14 +479,22 @@ function assignStations(groups, nodes) {
     return Math.hypot(px - t * dx, py - t * dy) <= STATION_R;
   };
   // 事業者名の表記ゆれ (JR北海道 / ＪＲ北海道 / 北海道旅客鉄道) をそろえて比べる
-  const op = (o) => o.normalize('NFKC').replace(/JR北海道.*/, '北海道旅客鉄道').trim();
+  const op = (o) =>
+    o
+      .normalize('NFKC')
+      .replace(/\s*\(.*\)|株式会社|会社/g, '')
+      .replace(/^JR\s*(北海道|東日本|東海|西日本|四国|九州)/, '$1旅客鉄道')
+      .trim();
   const sameOperator = (g, n) => !n.operator || !g.operators.size || [...g.operators].some((o) => n.operator.split(';').some((t) => op(o).includes(op(t)) || op(t).includes(op(o))));
   for (const n of Object.values(nodes)) {
     const hit = new Set();
+    const any = new Set(); // 事業者名が合わなくても線路の近くにある路線 (事業者名が英語などで書かれた駅のため)
     for (const seg of grid.get(`${Math.floor(n.lon / CELL)},${Math.floor(n.lat / CELL)}`) ?? []) {
-      if (!hit.has(seg.g) && sameOperator(seg.g, n) && near(n, seg)) hit.add(seg.g);
+      if (hit.has(seg.g) || !near(n, seg)) continue;
+      any.add(seg.g);
+      if (sameOperator(seg.g, n)) hit.add(seg.g);
     }
-    for (const g of hit) g.stops.push(n);
+    for (const g of hit.size ? hit : any) g.stops.push(n);
   }
 }
 
@@ -450,6 +516,16 @@ function groupWays(data, nodes) {
     if (!g.colour && tags.colour) g.colour = tags.colour;
     if (!e.geometry.some((p) => inClip(p.lon, p.lat))) continue;
     g.ways.set(e.id, e.geometry.map((p) => [round(p.lon), round(p.lat)]));
+  }
+  // 事業者の無い線路 (「両毛線」) は、同じ名前の JR の路線 (「JR両毛線」) があれば、そこにまとめる
+  for (const [name, g] of groups) {
+    const jr = groups.get(`JR${name}`);
+    if (!jr || /^JR/.test(name)) continue;
+    for (const [id, way] of g.ways) jr.ways.set(id, way);
+    for (const o of g.operators) jr.operators.add(o);
+    jr.nameEn ||= g.nameEn;
+    jr.colour ||= g.colour;
+    groups.delete(name);
   }
   const out = [...groups.values()].filter((g) => g.ways.size > 0);
   assignStations(out, nodes);
@@ -552,7 +628,7 @@ function fallbackColour(name) {
   return `#${f(0)}${f(8)}${f(4)}`;
 }
 
-function build(key, cat, data, nodes, gidStart = 0) {
+function build(key, cat, data, nodes, gidStart = 0, existing = new Map()) {
   const found =
     cat.groupBy === 'ref'
       ? [...groupBus(cat, data, nodes), ...extraRoutes(key)]
@@ -563,17 +639,22 @@ function build(key, cat, data, nodes, gidStart = 0) {
   // 路線の識別(gid・名前・色)は全エリアを通して決め、ジオメトリだけをエリア別に分ける。
   // way は中間の頂点が属するエリアへ、駅はその座標が属するエリアへ割り当てる(重複して描かない)。
   const byArea = Object.fromEntries(
-    AREAS.map((a) => [a.id, { lines: [], stops: [] }]),
+    active.map((a) => [a.id, { lines: [], stops: [] }]),
   );
   // gid は種別ごとの通し番号。--areas で足すときは、今ある路線の gid を変えないよう、その後ろから振る
   const index = [];
-  lines.forEach((g, i) => {
-    const gid = gidStart + i;
-    const colour = /^#[0-9a-f]{6}$/i.test(g.colour)
-      ? g.colour
-      : cat.groupBy === 'ref'
-        ? cat.defaultColour
-        : fallbackColour(g.name);
+  // 今ある路線と同じ名前の路線(エリアをまたぐ路線)は、同じ gid・色を使い、エリアだけ足す
+  let nextGid = gidStart;
+  lines.forEach((g) => {
+    const prevLine = existing.get(g.name);
+    const gid = prevLine ? prevLine.gid : nextGid++;
+    const colour = prevLine
+      ? prevLine.colour
+      : /^#[0-9a-f]{6}$/i.test(g.colour)
+        ? g.colour
+        : cat.groupBy === 'ref'
+          ? cat.defaultColour
+          : fallbackColour(g.name);
     const waysByArea = {};
     const box = [Infinity, Infinity, -Infinity, -Infinity]; // w, s, e, n
     const extend = ([lon, lat]) => {
@@ -597,6 +678,7 @@ function build(key, cat, data, nodes, gidStart = 0) {
         geometry: { type: 'Point', coordinates: [round(st.lon), round(st.lat)] },
       });
     }
+    if (!Object.keys(waysByArea).length) return;
     for (const [area, ways] of Object.entries(waysByArea)) {
       byArea[area].lines.push({
         type: 'Feature',
@@ -607,13 +689,13 @@ function build(key, cat, data, nodes, gidStart = 0) {
     index.push({
       cat: key,
       gid,
-      name: g.name,
-      nameEn: g.nameEn,
-      operator: g.operators.join(' / '),
+      name: prevLine?.name ?? g.name,
+      nameEn: prevLine?.nameEn || g.nameEn,
+      operator: prevLine?.operator || g.operators.join(' / '),
       colour,
-      detail: g.detail ?? '',
-      bbox: box,
-      areas: Object.keys(waysByArea),
+      detail: prevLine?.detail ?? g.detail ?? '',
+      bbox: prevLine ? [Math.min(prevLine.bbox[0], box[0]), Math.min(prevLine.bbox[1], box[1]), Math.max(prevLine.bbox[2], box[2]), Math.max(prevLine.bbox[3], box[3])] : box,
+      areas: [...new Set([...(prevLine?.areas ?? []), ...Object.keys(waysByArea)])],
     });
   });
   return { index, byArea };
@@ -622,26 +704,31 @@ function build(key, cat, data, nodes, gidStart = 0) {
 // --areas: 今ある index.json から、そのエリアだけの路線を除いて残す (ほかのエリアのファイルは触らない)
 const prev = ONLY.length ? JSON.parse(readFileSync(join(OUT_DIR, 'index.json'), 'utf8')) : { areas: [], lines: [] };
 const kept = prev.lines.filter((l) => !l.areas.every((a) => ONLY.includes(a)));
+const keptByName = (key) => new Map(kept.filter((l) => l.cat === key).map((l) => [l.name, l]));
 if (!ONLY.length) await rm(OUT_DIR, { recursive: true, force: true });
 const index = [...kept];
 const extents = Object.fromEntries(AREAS.map((a) => [a.id, [Infinity, Infinity, -Infinity, -Infinity]]));
+const catsOf = (area) => Object.keys(CATEGORIES).filter((k) => !area.skip?.includes(k));
+const have = Object.fromEntries(AREAS.map((a) => [a.id, new Set()])); // 今回データがあった種別 (空のファイルは出力しない)
 for (const [key, cat] of Object.entries(CATEGORIES)) {
-  if (ONLY.length && !areasOf(key).length) {
-    // 指定エリアでは取得しない種別 (北海道のバス)。画面はエリア×全種別のファイルを読むので、空のファイルだけ出す
-    for (const id of ONLY) {
-      await mkdir(join(OUT_DIR, id), { recursive: true });
-      for (const f of [key, `${key}-stops`]) await writeFile(join(OUT_DIR, id, `${f}.geojson`), JSON.stringify({ type: 'FeatureCollection', features: [] }));
-    }
-    continue;
-  }
+  // 指定エリアでは取得しない種別 (東京・千葉以外のバス) は何も出力しない
+  if (ONLY.length && !areasOf(key).length) continue;
+  active = areasOf(key);
   const raw = await loadCategory(key, cat);
   const nodes = await loadNodes(key, cat);
   const gidStart = kept.filter((l) => l.cat === key).reduce((m, l) => Math.max(m, l.gid + 1), 0);
-  const built = build(key, cat, raw, nodes, gidStart);
+  const built = build(key, cat, raw, nodes, gidStart, keptByName(key));
+  // 今ある路線に足した分は、古い項目を新しい項目(エリアが増えたもの)に置き換える
+  for (const l of built.index) {
+    const i = index.findIndex((o) => o.cat === key && o.gid === l.gid);
+    if (i >= 0) index.splice(i, 1);
+  }
   index.push(...built.index);
   let summary = '';
-  for (const area of AREAS.filter((a) => !ONLY.length || ONLY.includes(a.id))) {
+  for (const area of areasOf(key)) {
     const { lines, stops } = built.byArea[area.id];
+    if (!lines.length) continue;
+    have[area.id].add(key);
     await mkdir(join(OUT_DIR, area.id), { recursive: true });
     const json = JSON.stringify({ type: 'FeatureCollection', features: lines });
     await writeFile(join(OUT_DIR, area.id, `${key}.geojson`), json);
@@ -661,12 +748,15 @@ for (const [key, cat] of Object.entries(CATEGORIES)) {
     for (const f of stops) grow(f.geometry.coordinates);
     summary += ` ${area.id}: ${lines.length} lines (${(json.length / 1024).toFixed(0)} KB), ${stops.length} stops;`;
   }
-  console.log(`[${key}] ${built.index.length} lines total |${summary}`);
+  console.log(`[${key}] ${built.index.length} lines |${summary}`);
 }
-// 今回作ったエリアは実データの範囲を入れ直し、作っていないエリアは今ある index.json の値のまま
-const areas = AREAS.filter((a) => !ONLY.length || ONLY.includes(a.id) || prev.areas.some((p) => p.id === a.id)).map(({ id, name }) => {
-  const old = prev.areas.find((p) => p.id === id);
-  return { id, name, bbox: ONLY.length && !ONLY.includes(id) ? old.bbox : extents[id] };
+// 今回作ったエリアは実データの範囲を入れ直し、作っていないエリアは今ある index.json の値のまま。
+// cats はそのエリアのデータがある種別 (画面はこの種別のファイルだけを読む)
+const areas = AREAS.filter((a) => !ONLY.length || ONLY.includes(a.id) || prev.areas.some((p) => p.id === a.id)).map((a) => {
+  const old = prev.areas.find((p) => p.id === a.id);
+  const bbox = ONLY.length && !ONLY.includes(a.id) ? old.bbox : extents[a.id];
+  const cats = ONLY.length && !ONLY.includes(a.id) ? (old.cats ?? catsOf(a)) : catsOf(a).filter((k) => have[a.id].has(k));
+  return { id: a.id, name: a.name, cats, bbox };
 });
 await writeFile(join(OUT_DIR, 'index.json'), JSON.stringify({ areas, lines: index }));
 console.log(`index.json: ${index.length} lines`);
