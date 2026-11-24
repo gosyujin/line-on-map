@@ -1,7 +1,11 @@
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+// maplibre-gl 6 はワーカーを別ファイルから読むので、Vite が束ねたワーカーの URL を教える
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import './style.css';
 import { buildGraph, findRoutes, routeSteps, stationIds, suggestStations } from './route.js';
+
+maplibregl.setWorkerUrl(workerUrl);
 
 const CATEGORIES = [
   // 描画順(下 → 上)

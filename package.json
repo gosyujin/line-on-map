@@ -10,7 +10,7 @@
     "fetch-data": "node scripts/fetch-routes.mjs"
   },
   "dependencies": {
-    "maplibre-gl": "^5.0.0"
+    "maplibre-gl": "^6.19.0"
   },
   "devDependencies": {
     "vite": "^6.0.0"
